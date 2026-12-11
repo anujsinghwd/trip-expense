@@ -1,0 +1,375 @@
+-- TripSplit Supabase Schema
+-- Run this entire script in your Supabase project's SQL Editor.
+
+-- 1. Profiles (mirrors auth.users for display names inside groups)
+create table if not exists public.profiles (
+  id uuid primary key references auth.users(id) on delete cascade,
+  name text not null,
+  email text,
+  created_at timestamptz not null default now()
+);
+
+create or replace function public.handle_new_user()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  insert into public.profiles (id, name, email)
+  values (
+    new.id,
+    coalesce(
+      nullif(trim(new.raw_user_meta_data ->> 'name'), ''),
+      split_part(coalesce(new.email, 'Traveler'), '@', 1)
+    ),
+    new.email
+  )
+  on conflict (id) do update
+    set name = coalesce(nullif(trim(excluded.name), ''), public.profiles.name),
+        email = coalesce(excluded.email, public.profiles.email);
+  return new;
+end;
+$$;
+
+drop trigger if exists on_auth_user_created on auth.users;
+create trigger on_auth_user_created
+  after insert on auth.users
+  for each row execute procedure public.handle_new_user();
+
+-- 2. Groups
+create table if not exists public.groups (
+  id uuid primary key default gen_random_uuid(),
+  name text not null check (char_length(trim(name)) > 0),
+  description text,
+  currency text not null default 'USD',
+  invite_code text unique not null default upper(substr(replace(gen_random_uuid()::text, '-', ''), 1, 8)),
+  created_by uuid not null references public.profiles(id),
+  created_at timestamptz not null default now()
+);
+
+-- 3. Group Members
+create table if not exists public.group_members (
+  group_id uuid not null references public.groups(id) on delete cascade,
+  user_id uuid not null references public.profiles(id) on delete cascade,
+  role text not null default 'member' check (role in ('owner', 'member')),
+  joined_at timestamptz not null default now(),
+  primary key (group_id, user_id)
+);
+
+-- 4. Expenses
+create table if not exists public.expenses (
+  id uuid primary key default gen_random_uuid(),
+  group_id uuid not null references public.groups(id) on delete cascade,
+  title text not null check (char_length(trim(title)) > 0),
+  amount_cents integer not null check (amount_cents > 0),
+  paid_by uuid not null references public.profiles(id),
+  expense_date date not null default current_date,
+  created_by uuid not null references public.profiles(id),
+  created_at timestamptz not null default now()
+);
+
+-- 5. Expense Splits
+create table if not exists public.expense_splits (
+  expense_id uuid not null references public.expenses(id) on delete cascade,
+  user_id uuid not null references public.profiles(id) on delete cascade,
+  share_cents integer not null check (share_cents >= 0),
+  primary key (expense_id, user_id)
+);
+
+-- Helper function to check group membership without triggering RLS recursion
+create or replace function public.is_group_member(p_group_id uuid)
+returns boolean
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select exists (
+    select 1
+    from public.group_members gm
+    where gm.group_id = p_group_id
+      and gm.user_id = auth.uid()
+  );
+$$;
+
+-- Helper to ensure the current auth user has a profile row
+create or replace function public.ensure_current_profile()
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_uid uuid := auth.uid();
+  v_email text;
+  v_name text;
+begin
+  if v_uid is null then
+    raise exception 'Not authenticated';
+  end if;
+
+  select email, raw_user_meta_data ->> 'name'
+  into v_email, v_name
+  from auth.users
+  where id = v_uid;
+
+  insert into public.profiles (id, name, email)
+  values (
+    v_uid,
+    coalesce(nullif(trim(v_name), ''), split_part(coalesce(v_email, 'Traveler'), '@', 1)),
+    v_email
+  )
+  on conflict (id) do nothing;
+end;
+$$;
+
+-- Enable Row Level Security
+alter table public.profiles enable row level security;
+alter table public.groups enable row level security;
+alter table public.group_members enable row level security;
+alter table public.expenses enable row level security;
+alter table public.expense_splits enable row level security;
+
+-- Profiles policies
+create policy "Users can view profiles in their groups or themselves"
+  on public.profiles for select
+  using (
+    id = auth.uid()
+    or exists (
+      select 1
+      from public.group_members gm
+      where gm.user_id = profiles.id
+        and public.is_group_member(gm.group_id)
+    )
+  );
+
+create policy "Users can insert own profile"
+  on public.profiles for insert
+  with check (id = auth.uid());
+
+create policy "Users can update own profile"
+  on public.profiles for update
+  using (id = auth.uid())
+  with check (id = auth.uid());
+
+-- Groups policies
+create policy "Members can view their groups"
+  on public.groups for select
+  using (public.is_group_member(id));
+
+create policy "Group owner can update group"
+  on public.groups for update
+  using (created_by = auth.uid())
+  with check (created_by = auth.uid());
+
+create policy "Group owner can delete group"
+  on public.groups for delete
+  using (created_by = auth.uid());
+
+-- Group members policies
+create policy "Members can view group roster"
+  on public.group_members for select
+  using (public.is_group_member(group_id));
+
+create policy "Members can leave or owner can remove members"
+  on public.group_members for delete
+  using (
+    user_id = auth.uid()
+    or exists (
+      select 1 from public.groups g
+      where g.id = group_id and g.created_by = auth.uid()
+    )
+  );
+
+-- Expenses policies
+create policy "Members can view group expenses"
+  on public.expenses for select
+  using (public.is_group_member(group_id));
+
+create policy "Members can delete own expenses or owner can delete any"
+  on public.expenses for delete
+  using (
+    public.is_group_member(group_id)
+    and (
+      created_by = auth.uid()
+      or exists (
+        select 1 from public.groups g
+        where g.id = group_id and g.created_by = auth.uid()
+      )
+    )
+  );
+
+-- Expense splits policies
+create policy "Members can view splits for their group expenses"
+  on public.expense_splits for select
+  using (
+    exists (
+      select 1
+      from public.expenses e
+      where e.id = expense_id
+        and public.is_group_member(e.group_id)
+    )
+  );
+
+-- RPC: Create group and add creator as owner atomically
+create or replace function public.create_group_with_owner(
+  p_name text,
+  p_description text default null,
+  p_currency text default 'USD'
+)
+returns public.groups
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_uid uuid := auth.uid();
+  v_group public.groups;
+begin
+  if v_uid is null then
+    raise exception 'Not authenticated';
+  end if;
+
+  if char_length(trim(coalesce(p_name, ''))) = 0 then
+    raise exception 'Group name is required';
+  end if;
+
+  perform public.ensure_current_profile();
+
+  insert into public.groups (name, description, currency, created_by)
+  values (trim(p_name), nullif(trim(coalesce(p_description, '')), ''), upper(coalesce(nullif(trim(p_currency), ''), 'USD')), v_uid)
+  returning * into v_group;
+
+  insert into public.group_members (group_id, user_id, role)
+  values (v_group.id, v_uid, 'owner');
+
+  return v_group;
+end;
+$$;
+
+-- RPC: Join a group using its invite code
+create or replace function public.join_group_by_invite(p_invite_code text)
+returns public.groups
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_uid uuid := auth.uid();
+  v_group public.groups;
+begin
+  if v_uid is null then
+    raise exception 'Not authenticated';
+  end if;
+
+  perform public.ensure_current_profile();
+
+  select *
+  into v_group
+  from public.groups
+  where upper(invite_code) = upper(trim(coalesce(p_invite_code, '')));
+
+  if v_group.id is null then
+    raise exception 'Invalid invite code';
+  end if;
+
+  insert into public.group_members (group_id, user_id, role)
+  values (v_group.id, v_uid, 'member')
+  on conflict (group_id, user_id) do nothing;
+
+  return v_group;
+end;
+$$;
+
+-- RPC: Create an expense and its splits atomically
+create or replace function public.create_expense_with_splits(
+  p_group_id uuid,
+  p_title text,
+  p_amount_cents integer,
+  p_paid_by uuid,
+  p_expense_date date,
+  p_splits jsonb
+)
+returns public.expenses
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_uid uuid := auth.uid();
+  v_expense public.expenses;
+  v_split_sum integer;
+begin
+  if v_uid is null then
+    raise exception 'Not authenticated';
+  end if;
+
+  if not public.is_group_member(p_group_id) then
+    raise exception 'You are not a member of this group';
+  end if;
+
+  if not exists (
+    select 1 from public.group_members gm
+    where gm.group_id = p_group_id and gm.user_id = p_paid_by
+  ) then
+    raise exception 'Payer must be a member of this group';
+  end if;
+
+  if p_amount_cents is null or p_amount_cents <= 0 then
+    raise exception 'Amount must be greater than zero';
+  end if;
+
+  if jsonb_typeof(p_splits) <> 'array' or jsonb_array_length(p_splits) = 0 then
+    raise exception 'At least one split participant is required';
+  end if;
+
+  select coalesce(sum((item ->> 'share_cents')::integer), 0)
+  into v_split_sum
+  from jsonb_array_elements(p_splits) as item;
+
+  if v_split_sum <> p_amount_cents then
+    raise exception 'Split amounts (%) do not equal expense total (%)', v_split_sum, p_amount_cents;
+  end if;
+
+  if exists (
+    select 1
+    from jsonb_array_elements(p_splits) as item
+    where not exists (
+      select 1 from public.group_members gm
+      where gm.group_id = p_group_id
+        and gm.user_id = (item ->> 'user_id')::uuid
+    )
+  ) then
+    raise exception 'All split participants must belong to the group';
+  end if;
+
+  insert into public.expenses (group_id, title, amount_cents, paid_by, expense_date, created_by)
+  values (p_group_id, trim(p_title), p_amount_cents, p_paid_by, coalesce(p_expense_date, current_date), v_uid)
+  returning * into v_expense;
+
+  insert into public.expense_splits (expense_id, user_id, share_cents)
+  select
+    v_expense.id,
+    (item ->> 'user_id')::uuid,
+    (item ->> 'share_cents')::integer
+  from jsonb_array_elements(p_splits) as item;
+
+  return v_expense;
+end;
+$$;
+
+-- Grants for Supabase API roles (RLS policies still restrict per-row access)
+grant usage on schema public to anon, authenticated;
+
+grant select, insert, update on public.profiles to authenticated;
+grant select, insert, update, delete on public.groups to authenticated;
+grant select, insert, delete on public.group_members to authenticated;
+grant select, insert, delete on public.expenses to authenticated;
+grant select, insert, delete on public.expense_splits to authenticated;
+
+grant execute on function public.is_group_member(uuid) to authenticated;
+grant execute on function public.create_group_with_owner(text, text, text) to authenticated;
+grant execute on function public.join_group_by_invite(text) to authenticated;
+grant execute on function public.create_expense_with_splits(uuid, text, integer, uuid, date, jsonb) to authenticated;
+
