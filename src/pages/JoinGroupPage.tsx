@@ -1,7 +1,10 @@
 import { useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { AuthForm } from '../components/AuthForm';
+import { Loader } from '../components/Loader';
 import { useJoinGroup } from '../hooks/useGroups';
+
+export const PENDING_INVITE_KEY = 'tripsplit_pending_invite';
 
 interface JoinGroupPageProps {
   userId: string | undefined;
@@ -14,7 +17,14 @@ export function JoinGroupPage({ userId }: JoinGroupPageProps) {
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!userId || !inviteCode) return;
+    if (!inviteCode) return;
+
+    if (!userId) {
+      sessionStorage.setItem(PENDING_INVITE_KEY, inviteCode);
+      return;
+    }
+
+    sessionStorage.removeItem(PENDING_INVITE_KEY);
 
     let cancelled = false;
     joinGroup
@@ -41,7 +51,7 @@ export function JoinGroupPage({ userId }: JoinGroupPageProps) {
   if (!userId) {
     return (
       <AuthForm
-        bannerMessage={`Sign in to join trip invite "${inviteCode}".`}
+        bannerMessage={`Sign in or create an account to join trip invite "${inviteCode}".`}
       />
     );
   }
@@ -59,9 +69,7 @@ export function JoinGroupPage({ userId }: JoinGroupPageProps) {
               </Link>
             </>
           ) : (
-            <p className="muted" style={{ margin: 0 }}>
-              Joining trip group...
-            </p>
+            <Loader label="Joining trip" />
           )}
         </div>
       </div>

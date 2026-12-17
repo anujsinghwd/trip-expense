@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useJoinGroup } from '../hooks/useGroups';
+import { Loader } from './Loader';
 import { Modal } from './Modal';
 
 interface JoinGroupModalProps {
@@ -60,7 +61,14 @@ export function JoinGroupModal({ userId, onClose }: JoinGroupModalProps) {
             className="btn btn-primary"
             disabled={joinGroup.isPending}
           >
-            {joinGroup.isPending ? 'Joining...' : 'Join Trip'}
+            {joinGroup.isPending ? (
+              <>
+                <Loader size="sm" inline />
+                <span>Joining</span>
+              </>
+            ) : (
+              'Join Trip'
+            )}
           </button>
         </>
       }

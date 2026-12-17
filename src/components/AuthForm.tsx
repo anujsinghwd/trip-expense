@@ -1,6 +1,8 @@
 import { useState, type FormEvent } from 'react';
 import { Eye, EyeOff, Lock, Split } from 'lucide-react';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
+import { parseExactTenDigitMobile } from '../lib/phone';
+import { Loader } from './Loader';
 
 interface AuthFormProps {
   bannerMessage?: string;
@@ -9,6 +11,7 @@ interface AuthFormProps {
 export function AuthForm({ bannerMessage }: AuthFormProps) {
   const [mode, setMode] = useState<'signin' | 'signup'>('signin');
   const [name, setName] = useState('');
+  const [mobile, setMobile] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -67,15 +70,50 @@ export function AuthForm({ bannerMessage }: AuthFormProps) {
           throw new Error('Please enter your full name.');
         }
 
+        let normalizedMobile: string | null = null;
+        if (mobile.trim()) {
+          normalizedMobile = parseExactTenDigitMobile(mobile);
+          if (!normalizedMobile) {
+            throw new Error(
+              'Enter a valid 10-digit mobile number or leave it blank.',
+            );
+          }
+        }
+
         const { data, error: signUpError } = await supabase.auth.signUp({
           email: email.trim(),
           password,
           options: {
-            data: { name: trimmedName },
+            data: {
+              name: trimmedName,
+              mobile_number: normalizedMobile,
+            },
           },
         });
 
-        if (signUpError) throw signUpError;
+        if (signUpError) {
+          const msg = signUpError.message.toLowerCase();
+          if (
+            msg.includes('database error saving new user') ||
+            msg.includes('mobile_number') ||
+            msg.includes('already registered')
+          ) {
+            throw new Error(
+              'This email or mobile number is already registered with another account.',
+            );
+          }
+          throw signUpError;
+        }
+
+        if (
+          data.user &&
+          Array.isArray(data.user.identities) &&
+          data.user.identities.length === 0
+        ) {
+          throw new Error(
+            'An account with this email already exists. Please sign in.',
+          );
+        }
 
         if (!data.session) {
           setInfo(
@@ -149,19 +187,39 @@ export function AuthForm({ bannerMessage }: AuthFormProps) {
 
           <form onSubmit={handleSubmit}>
             {mode === 'signup' && (
-              <div className="field">
-                <label htmlFor="auth-name">Full Name</label>
-                <input
-                  id="auth-name"
-                  className="input"
-                  type="text"
-                  autoComplete="name"
-                  placeholder="Alex Morgan"
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                  required
-                />
-              </div>
+              <>
+                <div className="field">
+                  <label htmlFor="auth-name">Full Name</label>
+                  <input
+                    id="auth-name"
+                    className="input"
+                    type="text"
+                    autoComplete="name"
+                    placeholder="Alex Morgan"
+                    value={name}
+                    onChange={(e) => setName(e.target.value)}
+                    required
+                  />
+                </div>
+                <div className="field">
+                  <label htmlFor="auth-mobile">
+                    Mobile Number <span className="muted">(optional)</span>
+                  </label>
+                  <input
+                    id="auth-mobile"
+                    className="input"
+                    type="tel"
+                    inputMode="numeric"
+                    maxLength={10}
+                    autoComplete="tel-national"
+                    placeholder="10-digit mobile number"
+                    value={mobile}
+                    onChange={(e) =>
+                      setMobile(e.target.value.replace(/\D/g, '').slice(0, 10))
+                    }
+                  />
+                </div>
+              </>
             )}
 
             <div className="field">
@@ -211,11 +269,13 @@ export function AuthForm({ bannerMessage }: AuthFormProps) {
               style={{ width: '100%', minHeight: 44 }}
               disabled={submitting}
             >
-              {submitting
-                ? 'Authenticating...'
-                : mode === 'signin'
-                  ? 'Continue'
-                  : 'Create Account'}
+              {submitting ? (
+                <Loader size="sm" inline />
+              ) : mode === 'signin' ? (
+                'Continue'
+              ) : (
+                'Create Account'
+              )}
             </button>
           </form>
         </div>

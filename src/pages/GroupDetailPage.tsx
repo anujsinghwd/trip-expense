@@ -3,19 +3,20 @@ import { Link, useParams } from 'react-router-dom';
 import {
   ArrowLeft,
   ArrowRight,
-  Check,
-  Copy,
   History,
   Plus,
   Receipt,
   Search,
+  Share2,
   Trash2,
   Users,
   X,
 } from 'lucide-react';
 import { AddExpenseModal } from '../components/AddExpenseModal';
+import { Loader } from '../components/Loader';
 import { MembersModal } from '../components/MembersModal';
 import { SettleModal } from '../components/SettleModal';
+import { ShareGroupModal } from '../components/ShareGroupModal';
 import { useDeleteExpense, useGroupDetail } from '../hooks/useGroups';
 import { formatLocalDateTime } from '../lib/date';
 import {
@@ -36,10 +37,10 @@ export function GroupDetailPage({ userId }: GroupDetailPageProps) {
 
   const [showAddExpense, setShowAddExpense] = useState(false);
   const [showMembers, setShowMembers] = useState(false);
+  const [showShare, setShowShare] = useState(false);
   const [settleTarget, setSettleTarget] = useState<SettlementTransfer | null>(
     null,
   );
-  const [copied, setCopied] = useState(false);
   const [mobileTab, setMobileTab] = useState<'expenses' | 'balances'>('expenses');
   const [expenseSearch, setExpenseSearch] = useState('');
   const [selectedTag, setSelectedTag] = useState<string>('all');
@@ -132,13 +133,7 @@ export function GroupDetailPage({ userId }: GroupDetailPageProps) {
   }, [deletedExpenses, expenseSearch, memberNameById]);
 
   if (isLoading) {
-    return (
-      <div className="page-scroll">
-        <div className="container">
-          <p className="muted">Loading trip details...</p>
-        </div>
-      </div>
-    );
+    return <Loader fullScreen />;
   }
 
   if (error || !data) {
@@ -163,13 +158,6 @@ export function GroupDetailPage({ userId }: GroupDetailPageProps) {
     .filter((e) => !(e.tags ?? []).includes('Settlement'))
     .reduce((sum, e) => sum + e.amount_cents, 0);
   const myBalance = balances.find((b) => b.userId === userId)?.netCents ?? 0;
-
-  async function handleCopyInvite() {
-    const url = `${window.location.origin}/join/${group.invite_code}`;
-    await navigator.clipboard.writeText(url);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
-  }
 
   return (
     <div className="group-detail-shell">
@@ -237,12 +225,13 @@ export function GroupDetailPage({ userId }: GroupDetailPageProps) {
               <button
                 type="button"
                 className="btn btn-secondary"
-                style={{ minHeight: 32, padding: '4px 9px', fontSize: '0.78rem' }}
-                onClick={handleCopyInvite}
-                title={`Invite code: ${group.invite_code}`}
+                style={{ minHeight: 32, padding: '4px 10px', fontSize: '0.78rem' }}
+                onClick={() => setShowShare(true)}
+                aria-label="Share trip invite"
+                title={`Share invite (${group.invite_code})`}
               >
-                {copied ? <Check size={13} /> : <Copy size={13} />}
-                {copied ? 'Copied' : group.invite_code}
+                <Share2 size={14} />
+                <span>Share</span>
               </button>
               <button
                 type="button"
@@ -748,6 +737,14 @@ export function GroupDetailPage({ userId }: GroupDetailPageProps) {
           members={members}
           currentUserId={userId}
           onClose={() => setShowMembers(false)}
+        />
+      )}
+
+      {showShare && (
+        <ShareGroupModal
+          groupName={group.name}
+          inviteCode={group.invite_code}
+          onClose={() => setShowShare(false)}
         />
       )}
     </div>

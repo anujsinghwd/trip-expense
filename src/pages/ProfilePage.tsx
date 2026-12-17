@@ -1,8 +1,19 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
 import type { User } from '@supabase/supabase-js';
-import { ArrowLeft, Check, LogOut, Mail, ShieldCheck, Users } from 'lucide-react';
+import {
+  ArrowLeft,
+  Check,
+  LogOut,
+  Mail,
+  Share2,
+  ShieldCheck,
+  Users,
+} from 'lucide-react';
+import { Loader } from '../components/Loader';
+import { ShareAppModal } from '../components/ShareAppModal';
 import { useGroups, useProfile, useUpdateProfile } from '../hooks/useGroups';
+import { parseExactTenDigitMobile } from '../lib/phone';
 
 interface ProfilePageProps {
   user: User;
@@ -24,14 +35,25 @@ export function ProfilePage({ user, displayName, onSignOut }: ProfilePageProps) 
 
   const effectiveName = profile?.name || displayName;
   const effectiveEmail = profile?.email || user.email || '—';
+  const effectiveMobile =
+    profile?.mobile_number ||
+    (user.user_metadata?.mobile_number as string | undefined) ||
+    '';
 
   const [nameInput, setNameInput] = useState(effectiveName);
+  const [mobileInput, setMobileInput] = useState(effectiveMobile);
   const [saved, setSaved] = useState(false);
+  const [showShareApp, setShowShareApp] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     setNameInput(profile?.name || displayName);
-  }, [profile?.name, displayName]);
+    setMobileInput(
+      profile?.mobile_number ||
+        (user.user_metadata?.mobile_number as string | undefined) ||
+        '',
+    );
+  }, [profile?.name, profile?.mobile_number, displayName, user.user_metadata]);
 
   const memberSince = profile?.created_at || user.created_at;
   const formattedDate = memberSince
@@ -52,10 +74,20 @@ export function ProfilePage({ user, displayName, onSignOut }: ProfilePageProps) 
       return;
     }
 
+    let normalizedMobile: string | null = null;
+    if (mobileInput.trim()) {
+      normalizedMobile = parseExactTenDigitMobile(mobileInput);
+      if (!normalizedMobile) {
+        setError('Enter a valid 10-digit mobile number or leave it blank.');
+        return;
+      }
+    }
+
     try {
       await updateProfile.mutateAsync({
         name: nameInput.trim(),
         email: user.email ?? null,
+        mobileNumber: normalizedMobile,
       });
       setSaved(true);
       setTimeout(() => setSaved(false), 2500);
@@ -66,7 +98,9 @@ export function ProfilePage({ user, displayName, onSignOut }: ProfilePageProps) 
     }
   }
 
-  const isDirty = nameInput.trim() !== effectiveName;
+  const isDirty =
+    nameInput.trim() !== effectiveName ||
+    mobileInput.trim() !== effectiveMobile;
 
   return (
     <div className="page-scroll">
@@ -163,6 +197,28 @@ export function ProfilePage({ user, displayName, onSignOut }: ProfilePageProps) 
           </div>
 
           <div className="field">
+            <label htmlFor="profile-mobile">
+              Mobile Number <span className="muted">(optional)</span>
+            </label>
+            <input
+              id="profile-mobile"
+              className="input"
+              type="tel"
+              inputMode="numeric"
+              maxLength={10}
+              placeholder="10-digit mobile number"
+              value={mobileInput}
+              onChange={(e) =>
+                setMobileInput(e.target.value.replace(/\D/g, '').slice(0, 10))
+              }
+              disabled={isLoading}
+            />
+            <span className="muted" style={{ fontSize: '0.78rem' }}>
+              Allows friends to add you to trip groups by exact 10-digit lookup.
+            </span>
+          </div>
+
+          <div className="field">
             <label htmlFor="profile-email">Email Address</label>
             <input
               id="profile-email"
@@ -180,10 +236,56 @@ export function ProfilePage({ user, displayName, onSignOut }: ProfilePageProps) 
               className="btn btn-primary"
               disabled={!isDirty || updateProfile.isPending}
             >
-              {updateProfile.isPending ? 'Saving...' : 'Save Changes'}
+              {updateProfile.isPending ? (
+                <>
+                  <Loader size="sm" inline />
+                  <span>Saving</span>
+                </>
+              ) : (
+                'Save Changes'
+              )}
             </button>
           </div>
         </form>
+      </div>
+
+      <div
+        className="card"
+        style={{
+          marginBottom: 16,
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: 12,
+          flexWrap: 'wrap',
+        }}
+      >
+        <div>
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: 6,
+              fontWeight: 600,
+              fontSize: '0.92rem',
+            }}
+          >
+            <Share2 size={16} color="var(--text-muted)" />
+            <span>Share with Friends</span>
+          </div>
+          <div className="muted" style={{ fontSize: '0.8rem' }}>
+            Like TripSplit? Invite your friends to try the app.
+          </div>
+        </div>
+
+        <button
+          type="button"
+          className="btn btn-secondary"
+          onClick={() => setShowShareApp(true)}
+        >
+          <Share2 size={15} />
+          Share App
+        </button>
       </div>
 
       <div
@@ -225,6 +327,10 @@ export function ProfilePage({ user, displayName, onSignOut }: ProfilePageProps) 
         </button>
       </div>
       </div>
+
+      {showShareApp && (
+        <ShareAppModal onClose={() => setShowShareApp(false)} />
+      )}
     </div>
   );
 }

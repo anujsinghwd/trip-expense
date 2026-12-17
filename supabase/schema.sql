@@ -6,8 +6,17 @@ create table if not exists public.profiles (
   id uuid primary key references auth.users(id) on delete cascade,
   name text not null,
   email text,
+  mobile_number text check (mobile_number is null or mobile_number ~ '^[0-9]{10}$'),
   created_at timestamptz not null default now()
 );
+
+create unique index if not exists profiles_mobile_number_unique
+  on public.profiles (mobile_number)
+  where mobile_number is not null;
+
+create unique index if not exists profiles_email_unique
+  on public.profiles (lower(email))
+  where email is not null;
 
 create or replace function public.handle_new_user()
 returns trigger
@@ -15,19 +24,42 @@ language plpgsql
 security definer
 set search_path = public
 as $$
+declare
+  v_mobile text;
 begin
-  insert into public.profiles (id, name, email)
+  v_mobile := regexp_replace(coalesce(new.raw_user_meta_data ->> 'mobile_number', ''), '[^0-9]', '', 'g');
+  if v_mobile !~ '^[0-9]{10}$' then
+    v_mobile := null;
+  end if;
+
+  if v_mobile is not null and exists (
+    select 1 from public.profiles p
+    where p.mobile_number = v_mobile and p.id <> new.id
+  ) then
+    raise exception 'This mobile number is already registered with another account.';
+  end if;
+
+  if new.email is not null and exists (
+    select 1 from public.profiles p
+    where lower(p.email) = lower(new.email) and p.id <> new.id
+  ) then
+    raise exception 'This email address is already registered with another account.';
+  end if;
+
+  insert into public.profiles (id, name, email, mobile_number)
   values (
     new.id,
     coalesce(
       nullif(trim(new.raw_user_meta_data ->> 'name'), ''),
       split_part(coalesce(new.email, 'Traveler'), '@', 1)
     ),
-    new.email
+    new.email,
+    v_mobile
   )
   on conflict (id) do update
     set name = coalesce(nullif(trim(excluded.name), ''), public.profiles.name),
-        email = coalesce(excluded.email, public.profiles.email);
+        email = coalesce(excluded.email, public.profiles.email),
+        mobile_number = coalesce(excluded.mobile_number, public.profiles.mobile_number);
   return new;
 end;
 $$;
@@ -110,21 +142,28 @@ declare
   v_uid uuid := auth.uid();
   v_email text;
   v_name text;
+  v_mobile text;
 begin
   if v_uid is null then
     raise exception 'Not authenticated';
   end if;
 
-  select email, raw_user_meta_data ->> 'name'
-  into v_email, v_name
+  select email, raw_user_meta_data ->> 'name', raw_user_meta_data ->> 'mobile_number'
+  into v_email, v_name, v_mobile
   from auth.users
   where id = v_uid;
 
-  insert into public.profiles (id, name, email)
+  v_mobile := regexp_replace(coalesce(v_mobile, ''), '[^0-9]', '', 'g');
+  if v_mobile !~ '^[0-9]{10}$' then
+    v_mobile := null;
+  end if;
+
+  insert into public.profiles (id, name, email, mobile_number)
   values (
     v_uid,
     coalesce(nullif(trim(v_name), ''), split_part(coalesce(v_email, 'Traveler'), '@', 1)),
-    v_email
+    v_email,
+    v_mobile
   )
   on conflict (id) do nothing;
 end;
@@ -223,11 +262,97 @@ create policy "Members can view splits for their group expenses"
     )
   );
 
--- RPC: Create group and add creator as owner atomically
+-- RPC: Update current user's profile enforcing unique email and mobile number
+create or replace function public.update_own_profile(
+  p_name text,
+  p_mobile_number text default null
+)
+returns public.profiles
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_uid uuid := auth.uid();
+  v_email text;
+  v_mobile text;
+  v_profile public.profiles;
+begin
+  if v_uid is null then
+    raise exception 'Not authenticated';
+  end if;
+
+  if char_length(trim(coalesce(p_name, ''))) = 0 then
+    raise exception 'Display name cannot be empty';
+  end if;
+
+  v_mobile := nullif(regexp_replace(coalesce(p_mobile_number, ''), '[^0-9]', '', 'g'), '');
+  if v_mobile is not null and v_mobile !~ '^[0-9]{10}$' then
+    raise exception 'Mobile number must be exactly 10 digits';
+  end if;
+
+  select email into v_email from auth.users where id = v_uid;
+
+  if v_mobile is not null and exists (
+    select 1 from public.profiles p
+    where p.mobile_number = v_mobile and p.id <> v_uid
+  ) then
+    raise exception 'This mobile number is already registered with another account.';
+  end if;
+
+  if v_email is not null and exists (
+    select 1 from public.profiles p
+    where lower(p.email) = lower(v_email) and p.id <> v_uid
+  ) then
+    raise exception 'This email address is already registered with another account.';
+  end if;
+
+  insert into public.profiles (id, name, email, mobile_number)
+  values (v_uid, trim(p_name), v_email, v_mobile)
+  on conflict (id) do update
+    set name = excluded.name,
+        email = coalesce(excluded.email, public.profiles.email),
+        mobile_number = excluded.mobile_number
+  returning * into v_profile;
+
+  return v_profile;
+end;
+$$;
+
+-- RPC: Exact 10-digit mobile number lookup (returns only id & name, no auto-suggest)
+create or replace function public.find_user_by_exact_mobile(p_mobile text)
+returns table (id uuid, name text)
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_uid uuid := auth.uid();
+begin
+  if v_uid is null then
+    raise exception 'Not authenticated';
+  end if;
+
+  if coalesce(p_mobile, '') !~ '^[0-9]{10}$' then
+    raise exception 'Mobile number must be exactly 10 digits';
+  end if;
+
+  return query
+  select p.id, p.name
+  from public.profiles p
+  where p.mobile_number = p_mobile
+  limit 1;
+end;
+$$;
+
+-- RPC: Create group and add creator as owner atomically (plus optional initial members)
+drop function if exists public.create_group_with_owner(text, text, text);
+
 create or replace function public.create_group_with_owner(
   p_name text,
   p_description text default null,
-  p_currency text default 'INR'
+  p_currency text default 'INR',
+  p_member_ids uuid[] default '{}'
 )
 returns public.groups
 language plpgsql
@@ -254,6 +379,13 @@ begin
 
   insert into public.group_members (group_id, user_id, role)
   values (v_group.id, v_uid, 'owner');
+
+  insert into public.group_members (group_id, user_id, role)
+  select v_group.id, uid, 'member'
+  from unnest(coalesce(p_member_ids, '{}')) as uid
+  where uid <> v_uid
+    and exists (select 1 from public.profiles p where p.id = uid)
+  on conflict (group_id, user_id) do nothing;
 
   return v_group;
 end;
@@ -454,7 +586,9 @@ grant select, insert, delete on public.expenses to authenticated;
 grant select, insert, delete on public.expense_splits to authenticated;
 
 grant execute on function public.is_group_member(uuid) to authenticated;
-grant execute on function public.create_group_with_owner(text, text, text) to authenticated;
+grant execute on function public.update_own_profile(text, text) to authenticated;
+grant execute on function public.find_user_by_exact_mobile(text) to authenticated;
+grant execute on function public.create_group_with_owner(text, text, text, uuid[]) to authenticated;
 grant execute on function public.join_group_by_invite(text) to authenticated;
 grant execute on function public.create_expense_with_splits(uuid, text, integer, uuid, date, jsonb, text[], timestamptz) to authenticated;
 grant execute on function public.soft_delete_expense(uuid) to authenticated;

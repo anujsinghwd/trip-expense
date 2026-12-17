@@ -6,6 +6,7 @@ import type {
   Group,
   GroupMember,
   GroupSummary,
+  MemberLookupResult,
   Profile,
 } from '../types';
 
@@ -148,7 +149,7 @@ export function useProfile(userId: string | undefined) {
       if (!userId) return null;
       const { data, error } = await supabase
         .from('profiles')
-        .select('id, name, email, created_at')
+        .select('id, name, email, mobile_number, created_at')
         .eq('id', userId)
         .maybeSingle();
 
@@ -162,19 +163,39 @@ export function useUpdateProfile(userId: string | undefined) {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: async (input: { name: string; email: string | null }) => {
+    mutationFn: async (input: {
+      name: string;
+      email: string | null;
+      mobileNumber?: string | null;
+    }) => {
       if (!userId) throw new Error('Not authenticated');
       const trimmed = input.name.trim();
       if (!trimmed) throw new Error('Name cannot be empty');
 
-      const { error: profileError } = await supabase
-        .from('profiles')
-        .upsert({ id: userId, name: trimmed, email: input.email });
+      const { error: profileError } = await supabase.rpc('update_own_profile', {
+        p_name: trimmed,
+        p_mobile_number: input.mobileNumber ?? null,
+      });
 
-      if (profileError) throw profileError;
+      if (profileError) {
+        if (profileError.code === '23505') {
+          if (profileError.message.includes('email')) {
+            throw new Error(
+              'This email address is already registered with another account.',
+            );
+          }
+          throw new Error(
+            'This mobile number is already registered with another account.',
+          );
+        }
+        throw profileError;
+      }
 
       const { error: authError } = await supabase.auth.updateUser({
-        data: { name: trimmed },
+        data: {
+          name: trimmed,
+          mobile_number: input.mobileNumber ?? null,
+        },
       });
 
       if (authError) throw authError;
@@ -184,6 +205,20 @@ export function useUpdateProfile(userId: string | undefined) {
         queryClient.invalidateQueries({ queryKey: queryKeys.profile(userId) });
       }
       queryClient.invalidateQueries({ queryKey: ['group'] });
+    },
+  });
+}
+
+export function useFindUserByMobile() {
+  return useMutation({
+    mutationFn: async (mobile: string): Promise<MemberLookupResult | null> => {
+      const { data, error } = await supabase.rpc('find_user_by_exact_mobile', {
+        p_mobile: mobile,
+      });
+
+      if (error) throw error;
+      const rows = (data ?? []) as MemberLookupResult[];
+      return rows[0] ?? null;
     },
   });
 }
@@ -249,11 +284,13 @@ export function useCreateGroup(userId: string | undefined) {
       name: string;
       description?: string;
       currency: string;
+      memberIds?: string[];
     }): Promise<Group> => {
       const { data, error } = await supabase.rpc('create_group_with_owner', {
         p_name: input.name,
         p_description: input.description || null,
         p_currency: input.currency,
+        p_member_ids: input.memberIds ?? [],
       });
 
       if (error) throw error;

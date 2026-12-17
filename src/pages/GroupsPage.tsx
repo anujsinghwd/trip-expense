@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { CreateGroupModal } from '../components/CreateGroupModal';
 import { JoinGroupModal } from '../components/JoinGroupModal';
+import { Loader } from '../components/Loader';
 import { useGroups, useToggleGroupPreference } from '../hooks/useGroups';
 import { formatMoney } from '../lib/split';
 
@@ -244,7 +245,7 @@ export function GroupsPage({ userId, displayName }: GroupsPageProps) {
             </div>
           )}
 
-          {isLoading && <p className="muted">Loading trip groups...</p>}
+          {isLoading && <Loader />}
           {error && (
             <div className="error-banner">
               Failed to load groups:{' '}
@@ -308,7 +309,7 @@ export function GroupsPage({ userId, displayName }: GroupsPageProps) {
                   <Link
                     key={group.id}
                     to={`/groups/${group.id}`}
-                    className={`card card-interactive trip-card ${group.isPinned ? 'trip-card-pinned' : ''}`}
+                    className={`card card-interactive trip-card ${group.isPinned ? 'trip-card-pinned' : ''} ${group.isFavorite ? 'trip-card-favorite' : ''}`}
                   >
                     <div className="trip-card-top">
                       <div style={{ minWidth: 0 }}>

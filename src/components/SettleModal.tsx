@@ -7,6 +7,7 @@ import {
 } from '../lib/date';
 import { formatMoney, parseMoneyToCents } from '../lib/split';
 import type { SettlementTransfer } from '../types';
+import { Loader } from './Loader';
 import { Modal } from './Modal';
 
 interface SettleModalProps {
@@ -122,11 +123,16 @@ export function SettleModal({
             className="btn btn-primary"
             disabled={createExpense.isPending || !parsedCents}
           >
-            {createExpense.isPending
-              ? 'Recording...'
-              : parsedCents
-                ? `Settle ${formatMoney(parsedCents, currency)}`
-                : 'Record Payment'}
+            {createExpense.isPending ? (
+              <>
+                <Loader size="sm" inline />
+                <span>Recording</span>
+              </>
+            ) : parsedCents ? (
+              `Settle ${formatMoney(parsedCents, currency)}`
+            ) : (
+              'Record Payment'
+            )}
           </button>
         </>
       }

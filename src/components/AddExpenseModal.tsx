@@ -7,6 +7,7 @@ import {
 } from '../lib/date';
 import { formatMoney, parseMoneyToCents, splitEqually } from '../lib/split';
 import type { GroupMember } from '../types';
+import { Loader } from './Loader';
 import { Modal } from './Modal';
 
 const PRESET_TAGS = ['Food', 'Travel', 'Stay', 'Activities', 'Shopping', 'Other'];
@@ -162,7 +163,14 @@ export function AddExpenseModal({
             className="btn btn-primary"
             disabled={createExpense.isPending}
           >
-            {createExpense.isPending ? 'Saving...' : 'Save Expense'}
+            {createExpense.isPending ? (
+              <>
+                <Loader size="sm" inline />
+                <span>Saving</span>
+              </>
+            ) : (
+              'Save Expense'
+            )}
           </button>
         </>
       }

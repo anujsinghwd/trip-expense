@@ -2,7 +2,13 @@ export interface Profile {
   id: string;
   name: string;
   email: string | null;
+  mobile_number?: string | null;
   created_at?: string;
+}
+
+export interface MemberLookupResult {
+  id: string;
+  name: string;
 }
 
 export interface Group {
