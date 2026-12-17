@@ -1,9 +1,10 @@
 import { useState, type FormEvent } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { useCreateGroup } from '../hooks/useGroups';
+import { Pin, Star } from 'lucide-react';
+import { useCreateGroup, useToggleGroupPreference } from '../hooks/useGroups';
 import { Modal } from './Modal';
 
-const CURRENCIES = ['USD', 'EUR', 'GBP', 'INR', 'CAD', 'AUD', 'JPY'];
+const CURRENCIES = ['INR', 'USD', 'EUR', 'GBP', 'CAD', 'AUD', 'JPY'];
 
 interface CreateGroupModalProps {
   userId: string;
@@ -13,10 +14,13 @@ interface CreateGroupModalProps {
 export function CreateGroupModal({ userId, onClose }: CreateGroupModalProps) {
   const navigate = useNavigate();
   const createGroup = useCreateGroup(userId);
+  const togglePref = useToggleGroupPreference(userId);
 
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
-  const [currency, setCurrency] = useState('USD');
+  const [currency, setCurrency] = useState('INR');
+  const [pinOnCreate, setPinOnCreate] = useState(false);
+  const [favoriteOnCreate, setFavoriteOnCreate] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   async function handleSubmit(event: FormEvent) {
@@ -34,6 +38,30 @@ export function CreateGroupModal({ userId, onClose }: CreateGroupModalProps) {
         description: description.trim() || undefined,
         currency,
       });
+
+      const tasks: Promise<unknown>[] = [];
+      if (pinOnCreate) {
+        tasks.push(
+          togglePref.mutateAsync({
+            groupId: group.id,
+            field: 'is_pinned',
+            value: true,
+          }),
+        );
+      }
+      if (favoriteOnCreate) {
+        tasks.push(
+          togglePref.mutateAsync({
+            groupId: group.id,
+            field: 'is_favorite',
+            value: true,
+          }),
+        );
+      }
+      if (tasks.length > 0) {
+        await Promise.all(tasks);
+      }
+
       onClose();
       navigate(`/groups/${group.id}`);
     } catch (err) {
@@ -100,7 +128,7 @@ export function CreateGroupModal({ userId, onClose }: CreateGroupModalProps) {
           </select>
         </div>
 
-        <div className="field" style={{ marginBottom: 0 }}>
+        <div className="field">
           <label htmlFor="group-desc">Description (optional)</label>
           <input
             id="group-desc"
@@ -110,6 +138,28 @@ export function CreateGroupModal({ userId, onClose }: CreateGroupModalProps) {
             value={description}
             onChange={(e) => setDescription(e.target.value)}
           />
+        </div>
+
+        <div className="field" style={{ marginBottom: 0 }}>
+          <label>Quick Options</label>
+          <div className="tag-grid">
+            <button
+              type="button"
+              className={`filter-chip ${pinOnCreate ? 'active' : ''}`}
+              onClick={() => setPinOnCreate((v) => !v)}
+            >
+              <Pin size={12} />
+              Pin to top
+            </button>
+            <button
+              type="button"
+              className={`filter-chip ${favoriteOnCreate ? 'active' : ''}`}
+              onClick={() => setFavoriteOnCreate((v) => !v)}
+            >
+              <Star size={12} />
+              Add to Favorites
+            </button>
+          </div>
         </div>
       </form>
     </Modal>

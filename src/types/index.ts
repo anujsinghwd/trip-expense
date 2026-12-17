@@ -2,6 +2,7 @@ export interface Profile {
   id: string;
   name: string;
   email: string | null;
+  created_at?: string;
 }
 
 export interface Group {
@@ -12,6 +13,15 @@ export interface Group {
   invite_code: string;
   created_by: string;
   created_at: string;
+}
+
+export interface GroupSummary extends Group {
+  memberCount: number;
+  expenseCount: number;
+  totalSpentCents: number;
+  myNetCents: number;
+  isPinned: boolean;
+  isFavorite: boolean;
 }
 
 export interface GroupMember {
@@ -35,8 +45,12 @@ export interface Expense {
   amount_cents: number;
   paid_by: string;
   expense_date: string;
+  occurred_at?: string;
+  tags?: string[];
   created_by: string;
   created_at: string;
+  deleted_at?: string | null;
+  deleted_by?: string | null;
   splits: ExpenseSplit[];
 }
 

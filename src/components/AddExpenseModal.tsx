@@ -1,22 +1,31 @@
-import { useMemo, useState, type FormEvent } from 'react';
+import { useMemo, useState, type FormEvent, type KeyboardEvent } from 'react';
+import { Plus } from 'lucide-react';
 import { useCreateExpense } from '../hooks/useGroups';
+import {
+  localDateTimeToUtcIso,
+  toLocalDateTimeInputValue,
+} from '../lib/date';
 import { formatMoney, parseMoneyToCents, splitEqually } from '../lib/split';
 import type { GroupMember } from '../types';
 import { Modal } from './Modal';
 
+const PRESET_TAGS = ['Food', 'Travel', 'Stay', 'Activities', 'Shopping', 'Other'];
+
 interface AddExpenseModalProps {
   groupId: string;
-  currency: string;
+  currency?: string;
   members: GroupMember[];
   currentUserId: string;
+  existingTags?: string[];
   onClose: () => void;
 }
 
 export function AddExpenseModal({
   groupId,
-  currency,
+  currency = 'INR',
   members,
   currentUserId,
+  existingTags = [],
   onClose,
 }: AddExpenseModalProps) {
   const createExpense = useCreateExpense(groupId);
@@ -24,13 +33,28 @@ export function AddExpenseModal({
   const [title, setTitle] = useState('');
   const [amountInput, setAmountInput] = useState('');
   const [paidBy, setPaidBy] = useState(currentUserId);
-  const [expenseDate, setExpenseDate] = useState(
-    () => new Date().toISOString().slice(0, 10),
+  const [expenseDateTime, setExpenseDateTime] = useState(() =>
+    toLocalDateTimeInputValue(),
   );
   const [selectedIds, setSelectedIds] = useState<string[]>(() =>
     members.map((m) => m.user_id),
   );
+  const [selectedTags, setSelectedTags] = useState<string[]>([]);
+  const [customTagInput, setCustomTagInput] = useState('');
   const [error, setError] = useState<string | null>(null);
+
+  const availableTags = useMemo(() => {
+    const seen = new Map<string, string>();
+    for (const tag of [...PRESET_TAGS, ...existingTags, ...selectedTags]) {
+      const cleaned = tag.trim();
+      if (!cleaned) continue;
+      const key = cleaned.toLowerCase();
+      if (!seen.has(key)) {
+        seen.set(key, cleaned);
+      }
+    }
+    return Array.from(seen.values());
+  }, [existingTags, selectedTags]);
 
   const parsedCents = parseMoneyToCents(amountInput);
 
@@ -46,6 +70,32 @@ export function AddExpenseModal({
         ? prev.filter((id) => id !== userId)
         : [...prev, userId],
     );
+  }
+
+  function toggleTag(tag: string) {
+    setSelectedTags((prev) =>
+      prev.some((t) => t.toLowerCase() === tag.toLowerCase())
+        ? prev.filter((t) => t.toLowerCase() !== tag.toLowerCase())
+        : [...prev, tag],
+    );
+  }
+
+  function addCustomTag() {
+    const cleaned = customTagInput.trim();
+    if (!cleaned) return;
+    setSelectedTags((prev) =>
+      prev.some((t) => t.toLowerCase() === cleaned.toLowerCase())
+        ? prev
+        : [...prev, cleaned],
+    );
+    setCustomTagInput('');
+  }
+
+  function handleCustomTagKeyDown(event: KeyboardEvent<HTMLInputElement>) {
+    if (event.key === 'Enter' || event.key === ',') {
+      event.preventDefault();
+      addCustomTag();
+    }
   }
 
   async function handleSubmit(event: FormEvent) {
@@ -68,7 +118,14 @@ export function AddExpenseModal({
       return;
     }
 
+    const pendingTag = customTagInput.trim();
+    const finalTags = pendingTag
+      ? Array.from(new Set([...selectedTags, pendingTag]))
+      : selectedTags;
+
     const splits = splitEqually(parsedCents, selectedIds);
+    const occurredAt = localDateTimeToUtcIso(expenseDateTime);
+    const expenseDate = occurredAt.slice(0, 10);
 
     try {
       await createExpense.mutateAsync({
@@ -76,7 +133,9 @@ export function AddExpenseModal({
         amountCents: parsedCents,
         paidBy,
         expenseDate,
+        occurredAt,
         splits,
+        tags: finalTags,
       });
       onClose();
     } catch (err) {
@@ -127,27 +186,30 @@ export function AddExpenseModal({
 
         <div className="grid-2">
           <div className="field">
-            <label htmlFor="exp-amount">Amount ({currency})</label>
-            <input
-              id="exp-amount"
-              className="input"
-              type="text"
-              inputMode="decimal"
-              placeholder="0.00"
-              value={amountInput}
-              onChange={(e) => setAmountInput(e.target.value)}
-              required
-            />
+            <label htmlFor="exp-amount">Amount</label>
+            <div className="amount-input-group">
+              <span className="amount-currency-prefix">{currency}</span>
+              <input
+                id="exp-amount"
+                className="input"
+                type="text"
+                inputMode="decimal"
+                placeholder="0.00"
+                value={amountInput}
+                onChange={(e) => setAmountInput(e.target.value)}
+                required
+              />
+            </div>
           </div>
 
           <div className="field">
-            <label htmlFor="exp-date">Date</label>
+            <label htmlFor="exp-date">Date &amp; Time</label>
             <input
               id="exp-date"
               className="input"
-              type="date"
-              value={expenseDate}
-              onChange={(e) => setExpenseDate(e.target.value)}
+              type="datetime-local"
+              value={expenseDateTime}
+              onChange={(e) => setExpenseDateTime(e.target.value)}
               required
             />
           </div>
@@ -168,6 +230,48 @@ export function AddExpenseModal({
               </option>
             ))}
           </select>
+        </div>
+
+        <div className="field">
+          <label>Tags (optional)</label>
+          <div className="tag-grid">
+            {availableTags.map((tag) => {
+              const active = selectedTags.some(
+                (t) => t.toLowerCase() === tag.toLowerCase(),
+              );
+              return (
+                <button
+                  key={tag}
+                  type="button"
+                  className={`filter-chip ${active ? 'active' : ''}`}
+                  onClick={() => toggleTag(tag)}
+                >
+                  {tag}
+                </button>
+              );
+            })}
+          </div>
+          <div className="tag-custom-row">
+            <input
+              className="input"
+              type="text"
+              placeholder="Add custom tag..."
+              value={customTagInput}
+              onChange={(e) => setCustomTagInput(e.target.value)}
+              onKeyDown={handleCustomTagKeyDown}
+              style={{ minHeight: 36, padding: '6px 10px', fontSize: '0.86rem' }}
+            />
+            <button
+              type="button"
+              className="btn btn-secondary"
+              style={{ minHeight: 36, padding: '6px 12px', fontSize: '0.82rem' }}
+              onClick={addCustomTag}
+              disabled={!customTagInput.trim()}
+            >
+              <Plus size={14} />
+              Add
+            </button>
+          </div>
         </div>
 
         <div className="field" style={{ marginBottom: 0 }}>

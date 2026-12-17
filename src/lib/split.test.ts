@@ -132,6 +132,75 @@ describe('calculateBalances and calculateSettlements', () => {
     const balances = calculateBalances(members, expenses);
     expect(calculateSettlements(balances)).toEqual([]);
   });
+
+  it('reduces remaining settlement amount after a partial payment', () => {
+    const members = [makeMember('a', 'A'), makeMember('b', 'B')];
+    const expenses: Expense[] = [
+      {
+        id: 'e1',
+        group_id: 'g1',
+        title: 'Hotel',
+        amount_cents: 2000000,
+        paid_by: 'a',
+        expense_date: '2026-05-01',
+        created_by: 'a',
+        created_at: '2026-05-01T12:00:00Z',
+        splits: [
+          { expense_id: 'e1', user_id: 'a', share_cents: 1000000 },
+          { expense_id: 'e1', user_id: 'b', share_cents: 1000000 },
+        ],
+      },
+      {
+        id: 'e2',
+        group_id: 'g1',
+        title: 'Partial settlement: B to A',
+        amount_cents: 300000,
+        paid_by: 'b',
+        expense_date: '2026-05-02',
+        tags: ['Settlement'],
+        created_by: 'b',
+        created_at: '2026-05-02T12:00:00Z',
+        splits: [{ expense_id: 'e2', user_id: 'a', share_cents: 300000 }],
+      },
+    ];
+
+    const balances = calculateBalances(members, expenses);
+    expect(calculateSettlements(balances)).toEqual([
+      {
+        fromUserId: 'b',
+        fromName: 'B',
+        toUserId: 'a',
+        toName: 'A',
+        amountCents: 700000,
+      },
+    ]);
+  });
+
+  it('ignores soft-deleted expenses in balances and settlements', () => {
+    const members = [makeMember('a', 'A'), makeMember('b', 'B')];
+    const expenses: Expense[] = [
+      {
+        id: 'e1',
+        group_id: 'g1',
+        title: 'Deleted Taxi',
+        amount_cents: 2000,
+        paid_by: 'a',
+        expense_date: '2026-05-01',
+        created_by: 'a',
+        created_at: '2026-05-01T10:00:00Z',
+        deleted_at: '2026-05-01T11:00:00Z',
+        deleted_by: 'a',
+        splits: [
+          { expense_id: 'e1', user_id: 'a', share_cents: 1000 },
+          { expense_id: 'e1', user_id: 'b', share_cents: 1000 },
+        ],
+      },
+    ];
+
+    const balances = calculateBalances(members, expenses);
+    expect(balances.every((b) => b.netCents === 0)).toBe(true);
+    expect(calculateSettlements(balances)).toEqual([]);
+  });
 });
 
 describe('parseMoneyToCents', () => {

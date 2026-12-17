@@ -42,7 +42,7 @@ create table if not exists public.groups (
   id uuid primary key default gen_random_uuid(),
   name text not null check (char_length(trim(name)) > 0),
   description text,
-  currency text not null default 'USD',
+  currency text not null default 'INR',
   invite_code text unique not null default upper(substr(replace(gen_random_uuid()::text, '-', ''), 1, 8)),
   created_by uuid not null references public.profiles(id),
   created_at timestamptz not null default now()
@@ -53,6 +53,8 @@ create table if not exists public.group_members (
   group_id uuid not null references public.groups(id) on delete cascade,
   user_id uuid not null references public.profiles(id) on delete cascade,
   role text not null default 'member' check (role in ('owner', 'member')),
+  is_pinned boolean not null default false,
+  is_favorite boolean not null default false,
   joined_at timestamptz not null default now(),
   primary key (group_id, user_id)
 );
@@ -65,8 +67,12 @@ create table if not exists public.expenses (
   amount_cents integer not null check (amount_cents > 0),
   paid_by uuid not null references public.profiles(id),
   expense_date date not null default current_date,
+  occurred_at timestamptz not null default now(),
+  tags text[] not null default '{}',
   created_by uuid not null references public.profiles(id),
-  created_at timestamptz not null default now()
+  created_at timestamptz not null default now(),
+  deleted_at timestamptz,
+  deleted_by uuid references public.profiles(id)
 );
 
 -- 5. Expense Splits
@@ -172,6 +178,11 @@ create policy "Members can view group roster"
   on public.group_members for select
   using (public.is_group_member(group_id));
 
+create policy "Members can update own pin and favorite status"
+  on public.group_members for update
+  using (user_id = auth.uid())
+  with check (user_id = auth.uid());
+
 create policy "Members can leave or owner can remove members"
   on public.group_members for delete
   using (
@@ -216,7 +227,7 @@ create policy "Members can view splits for their group expenses"
 create or replace function public.create_group_with_owner(
   p_name text,
   p_description text default null,
-  p_currency text default 'USD'
+  p_currency text default 'INR'
 )
 returns public.groups
 language plpgsql
@@ -238,7 +249,7 @@ begin
   perform public.ensure_current_profile();
 
   insert into public.groups (name, description, currency, created_by)
-  values (trim(p_name), nullif(trim(coalesce(p_description, '')), ''), upper(coalesce(nullif(trim(p_currency), ''), 'USD')), v_uid)
+  values (trim(p_name), nullif(trim(coalesce(p_description, '')), ''), upper(coalesce(nullif(trim(p_currency), ''), 'INR')), v_uid)
   returning * into v_group;
 
   insert into public.group_members (group_id, user_id, role)
@@ -283,13 +294,17 @@ end;
 $$;
 
 -- RPC: Create an expense and its splits atomically
+drop function if exists public.create_expense_with_splits(uuid, text, integer, uuid, date, jsonb, text[]);
+
 create or replace function public.create_expense_with_splits(
   p_group_id uuid,
   p_title text,
   p_amount_cents integer,
   p_paid_by uuid,
   p_expense_date date,
-  p_splits jsonb
+  p_splits jsonb,
+  p_tags text[] default '{}',
+  p_occurred_at timestamptz default null
 )
 returns public.expenses
 language plpgsql
@@ -300,6 +315,8 @@ declare
   v_uid uuid := auth.uid();
   v_expense public.expenses;
   v_split_sum integer;
+  v_tags text[];
+  v_occurred_at timestamptz;
 begin
   if v_uid is null then
     raise exception 'Not authenticated';
@@ -344,8 +361,27 @@ begin
     raise exception 'All split participants must belong to the group';
   end if;
 
-  insert into public.expenses (group_id, title, amount_cents, paid_by, expense_date, created_by)
-  values (p_group_id, trim(p_title), p_amount_cents, p_paid_by, coalesce(p_expense_date, current_date), v_uid)
+  select coalesce(array_agg(distinct cleaned), '{}')
+  into v_tags
+  from (
+    select trim(t) as cleaned
+    from unnest(coalesce(p_tags, '{}')) as t
+    where length(trim(t)) > 0
+  ) sub;
+
+  v_occurred_at := coalesce(p_occurred_at, p_expense_date::timestamptz, now());
+
+  insert into public.expenses (group_id, title, amount_cents, paid_by, expense_date, occurred_at, tags, created_by)
+  values (
+    p_group_id,
+    trim(p_title),
+    p_amount_cents,
+    p_paid_by,
+    coalesce(p_expense_date, (v_occurred_at at time zone 'UTC')::date),
+    v_occurred_at,
+    v_tags,
+    v_uid
+  )
   returning * into v_expense;
 
   insert into public.expense_splits (expense_id, user_id, share_cents)
@@ -359,17 +395,67 @@ begin
 end;
 $$;
 
+-- RPC: Soft-delete an expense while preserving delete history
+create or replace function public.soft_delete_expense(p_expense_id uuid)
+returns public.expenses
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_uid uuid := auth.uid();
+  v_expense public.expenses;
+begin
+  if v_uid is null then
+    raise exception 'Not authenticated';
+  end if;
+
+  select * into v_expense
+  from public.expenses
+  where id = p_expense_id;
+
+  if v_expense.id is null then
+    raise exception 'Expense not found';
+  end if;
+
+  if not public.is_group_member(v_expense.group_id) then
+    raise exception 'You are not a member of this group';
+  end if;
+
+  if v_expense.created_by <> v_uid and not exists (
+    select 1 from public.groups g
+    where g.id = v_expense.group_id and g.created_by = v_uid
+  ) then
+    raise exception 'Only the expense creator or group owner can delete this expense';
+  end if;
+
+  if v_expense.deleted_at is not null then
+    return v_expense;
+  end if;
+
+  update public.expenses
+  set deleted_at = now(),
+      deleted_by = v_uid
+  where id = p_expense_id
+  returning * into v_expense;
+
+  return v_expense;
+end;
+$$;
+
 -- Grants for Supabase API roles (RLS policies still restrict per-row access)
 grant usage on schema public to anon, authenticated;
 
 grant select, insert, update on public.profiles to authenticated;
 grant select, insert, update, delete on public.groups to authenticated;
 grant select, insert, delete on public.group_members to authenticated;
+grant update (is_pinned, is_favorite) on public.group_members to authenticated;
 grant select, insert, delete on public.expenses to authenticated;
 grant select, insert, delete on public.expense_splits to authenticated;
 
 grant execute on function public.is_group_member(uuid) to authenticated;
 grant execute on function public.create_group_with_owner(text, text, text) to authenticated;
 grant execute on function public.join_group_by_invite(text) to authenticated;
-grant execute on function public.create_expense_with_splits(uuid, text, integer, uuid, date, jsonb) to authenticated;
+grant execute on function public.create_expense_with_splits(uuid, text, integer, uuid, date, jsonb, text[], timestamptz) to authenticated;
+grant execute on function public.soft_delete_expense(uuid) to authenticated;
 

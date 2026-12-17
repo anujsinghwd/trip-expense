@@ -47,21 +47,23 @@ export function JoinGroupPage({ userId }: JoinGroupPageProps) {
   }
 
   return (
-    <div className="container" style={{ maxWidth: 480, marginTop: 48 }}>
-      <div className="card">
-        {error ? (
-          <>
-            <h2 style={{ marginTop: 0 }}>Could not join trip</h2>
-            <div className="error-banner">{error}</div>
-            <Link to="/" className="btn btn-primary">
-              Go to Trip Groups
-            </Link>
-          </>
-        ) : (
-          <p className="muted" style={{ margin: 0 }}>
-            Joining trip group...
-          </p>
-        )}
+    <div className="page-scroll">
+      <div className="container" style={{ maxWidth: 480, marginTop: 48 }}>
+        <div className="card">
+          {error ? (
+            <>
+              <h2 style={{ marginTop: 0 }}>Could not join trip</h2>
+              <div className="error-banner">{error}</div>
+              <Link to="/" className="btn btn-primary">
+                Go to Trip Groups
+              </Link>
+            </>
+          ) : (
+            <p className="muted" style={{ margin: 0 }}>
+              Joining trip group...
+            </p>
+          )}
+        </div>
       </div>
     </div>
   );

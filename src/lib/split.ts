@@ -52,6 +52,8 @@ export function calculateBalances(
   }
 
   for (const expense of expenses) {
+    if (expense.deleted_at) continue;
+
     const payer = byUser.get(expense.paid_by);
     if (payer) {
       payer.totalPaidCents += expense.amount_cents;
